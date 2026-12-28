@@ -56,7 +56,11 @@ watchtower.subscribe(data).then(result => {
 ### Send BCH
 
 Pass `utxoSelection` to let the backend return only the UTXOs needed for
-`amount` (in satoshis), ordered by value and capped by `maxInputs`:
+`amount` (in satoshis), ordered by value and capped by `maxInputs`.
+For fungible CashToken sends, `maxInputs`/`order` apply to the token UTXOs and
+the BCH fee inputs, and the token target is derived from the recipients; omit
+`amount`. NFT sends keep the existing full category fetch so client-side
+capability/commitment and outpoint filtering stay exact.
 
 ```javascript
 import Watchtower from 'watchtower-cash-js'
@@ -143,7 +147,11 @@ const data = {
     }
   ],
   changeAddress: 'bitcoincash:zrgzfwc8lx2p8pw7hhghxhshenxa49u0vsfaxlv92w',
-  broadcast: true
+  broadcast: true,
+  utxoSelection: {
+    maxInputs: 400,
+    order: 'desc'
+  }
 }
 
 watchtower.BCH.send(data).then(result => {
@@ -233,6 +241,11 @@ watchtower.BCH.getCashtokensUtxos(address, token).then(result => {
 
 // With options
 watchtower.BCH.getCashtokensUtxos(address, token, { confirmed: true, filterByMinValue: true }).then(result => {
+  console.log(result)
+})
+
+// Server-side selection: return enough UTXOs for token.amount, ordered by amount
+watchtower.BCH.getCashtokensUtxos(address, token, { maxInputs: 400, order: 'desc' }).then(result => {
   console.log(result)
 })
 ```
@@ -361,7 +374,7 @@ watchtower.subscribe(subscribeData).then(result => {
 |--------|-------------|
 | `BCH.send(data)` | Send BCH or CashTokens |
 | `BCH.getBchUtxos(handle, value, opts?)` | Fetch BCH UTXOs for an address or `wallet:<hash>`. `opts.maxInputs`/`opts.order` enable server-side selection using `value` as the target in satoshis. |
-| `BCH.getCashtokensUtxos(handle, token, opts?)` | Fetch CashToken UTXOs |
+| `BCH.getCashtokensUtxos(handle, token, opts?)` | Fetch CashToken UTXOs. `opts.maxInputs`/`opts.order` enable server-side ordering and selection by token amount (`token.amount`); omit to keep the full-list response. |
 | `BCH.broadcastTransaction(txHex, priceId?)` | Broadcast a raw transaction |
 | `BCH.sanitizeUtxos({ utxos, value, isCashtoken, minimizeInputs, token })` | Filter and format raw UTXO arrays |
 | `BCH.getDustLimit(tokenOutput?)` | Returns dust limit (1000 for token outputs, 546 otherwise) |

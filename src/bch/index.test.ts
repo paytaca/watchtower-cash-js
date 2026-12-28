@@ -1,4 +1,5 @@
 import { jest } from "@jest/globals";
+import type { AxiosResponse } from "axios";
 import { decodeTransaction as _decodeTransaction, binToHex, hexToBin, lockingBytecodeToCashAddress } from "@bitauth/libauth";
 import BCH, { SendRequest } from "../bch";
 import { setupAxiosMock } from "../test/axios";
@@ -652,6 +653,123 @@ describe('tokens', () => {
     }]});
     expect(result.success).toBe(false);
     expect(result.error).toContain("can not send 0 fungible tokens");
+  })
+
+  test('getCashtokensUtxos sends server-side selection params for FT', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const tokenId = tokenSendRequest.token.tokenId;
+    const getSpy = jest.spyOn(bch._api, 'get').mockResolvedValue(
+      { data: tokensResponse } as unknown as AxiosResponse,
+    );
+
+    await bch.getCashtokensUtxos(
+      `wallet:${walletHash}`,
+      { tokenId, amount: 5n },
+      { maxInputs: 2, order: 'desc' },
+    );
+
+    expect(getSpy).toHaveBeenCalledWith(`utxo/wallet/${walletHash}/${tokenId}/`, {
+      params: {
+        is_cashtoken: true,
+        confirmed: undefined,
+        amount: '5',
+        max_inputs: 2,
+        order: 'desc',
+      },
+    });
+  })
+
+  test('getCashtokensUtxos identifies NFT selection requests', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const tokenId = tokenNFTSendRequest.token.tokenId;
+    const getSpy = jest.spyOn(bch._api, 'get').mockResolvedValue(
+      { data: tokensResponse } as unknown as AxiosResponse,
+    );
+
+    await bch.getCashtokensUtxos(
+      `wallet:${walletHash}`,
+      { tokenId, capability: 'minting', commitment: '' },
+      { maxInputs: 2, order: 'desc' },
+    );
+
+    expect(getSpy).toHaveBeenCalledWith(`utxo/wallet/${walletHash}/${tokenId}/`, {
+      params: {
+        is_cashtoken: true,
+        confirmed: undefined,
+        is_cashtoken_nft: true,
+        max_inputs: 2,
+        order: 'desc',
+      },
+    });
+  })
+
+  test('send forwards utxoSelection to CashToken and BCH fee UTXO queries', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const tokenId = tokenSendRequest.token.tokenId;
+    const ftUtxo = tokensResponse.utxos.find((utxo) => utxo.tokenid === tokenId)!;
+
+    setupAxiosMock(
+      `utxo/wallet/${walletHash}/${tokenId}/?is_cashtoken=true&amount=5&max_inputs=2&order=desc`,
+      { valid: true, wallet: walletHash, utxos: [{ ...ftUtxo, amount: 5 }] },
+      bch._api,
+    );
+    setupAxiosMock(
+      `utxo/wallet/${walletHash}/?amount=1000&max_inputs=2&order=desc`,
+      utxosResponse,
+      bch._api,
+    );
+
+    const result = await bch.send({
+      ...tokenSendRequest,
+      recipients: [{
+        address: 'bchtest:qzy2xp7p0sxpkspgpmgud5y060uw8d5w6y94n2hxxv',
+        tokenAmount: 5n,
+      }],
+      token: { tokenId },
+      utxoSelection: { maxInputs: 2, order: 'desc' },
+    });
+
+    expect(result).toMatchObject({ success: true });
+    const transaction = decodeTransaction(result.transaction!);
+    expect(transaction.inputs.length).toBe(2);
+  })
+
+  test('send skips CashToken selection for a specific NFT outpoint', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const tokenId = tokenNFTSendRequest.token.tokenId;
+    const nftUtxo = tokensResponse.utxos.find((utxo) =>
+      utxo.tokenid === tokenId && utxo.capability === 'minting' && utxo.commitment === ''
+    )!;
+
+    setupAxiosMock(`utxo/wallet/${walletHash}/?is_cashtoken=true`, tokensResponse, bch._api);
+    setupAxiosMock(
+      `utxo/wallet/${walletHash}/?amount=1000&max_inputs=2&order=desc`,
+      utxosResponse,
+      bch._api,
+    );
+
+    const result = await bch.send({
+      ...tokenNFTSendRequest,
+      recipients: [{
+        address: 'bchtest:qzy2xp7p0sxpkspgpmgud5y060uw8d5w6y94n2hxxv',
+      }],
+      token: {
+        tokenId,
+        capability: 'minting',
+        commitment: '',
+        txid: nftUtxo.txid,
+        vout: nftUtxo.vout,
+      },
+      utxoSelection: { maxInputs: 2, order: 'desc' },
+    });
+
+    expect(result.success).toBe(true);
+    const transaction = decodeTransaction(result.transaction!);
+    expect(transaction.inputs.length).toBe(2);
   })
 });
 

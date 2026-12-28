@@ -59,7 +59,7 @@ export interface GetBchUtxosOptions {
 }
 
 export interface BchUtxoSelection {
-  amount?: number, // target amount in satoshis
+  amount?: number, // target BCH amount in satoshis; CashToken target is derived from recipients
   maxInputs?: number,
   order?: BchUtxoOrder,
 }
@@ -74,6 +74,8 @@ export interface GetCashtokensUtxosResponse {
 export interface GetCashtokensUtxosOptions {
   confirmed?: boolean,
   filterByMinValue?: boolean,
+  maxInputs?: number, // cap the number of UTXOs returned
+  order?: BchUtxoOrder, // order UTXOs by token amount before selecting
 }
 
 // some fields are optional, we can reflect that later
@@ -256,17 +258,31 @@ export default class BCH {
 
   async getCashtokensUtxos(handle: string, token: Token, opts?: GetCashtokensUtxosOptions): Promise<GetCashtokensUtxosResponse> {
     let resp: AxiosResponse<WatchTowerUtxoResponse>
-    const params = {
+    const params: Record<string, string | number | boolean | undefined> = {
       is_cashtoken: true,
       confirmed: opts?.confirmed,
     }
 
+    // Opt-in server-side selection scopes the query to this token category
+    // and applies the target token amount, cap, and ordering in the backend.
+    // Omitting maxInputs/order keeps the old request shape for existing callers.
+    const serverSelection = !opts?.filterByMinValue && (
+      opts?.maxInputs !== undefined || opts?.order !== undefined
+    )
+    const isNft = token.commitment !== undefined || token.capability !== undefined
+    if (serverSelection) {
+      if (isNft) params.is_cashtoken_nft = true
+      const tokenAmount = token.amount !== undefined ? BigInt(token.amount) : undefined
+      if (tokenAmount !== undefined && tokenAmount > 0n) params.amount = tokenAmount.toString()
+      if (opts?.maxInputs !== undefined) params.max_inputs = opts.maxInputs
+      if (opts?.order !== undefined) params.order = opts.order
+    }
+
+    const categoryPath = serverSelection ? `${token.tokenId}/` : ''
     if (handle.indexOf('wallet:') > -1) {
-      // resp = await this._api.get(`utxo/wallet/${handle.split('wallet:')[1]}/${token.tokenId}/?is_cashtoken_nft=true&is_cashtoken=true&baton=${baton}`)
-      resp = await this._api.get(`utxo/wallet/${handle.split('wallet:')[1]}/`, { params })
+      resp = await this._api.get(`utxo/wallet/${handle.split('wallet:')[1]}/${categoryPath}`, { params })
     } else {
-      // resp = await this._api.get(`utxo/ct/${handle}/${token.tokenId}/?is_cashtoken_nft=true&is_cashtoken=true&baton=${baton}`)
-      resp = await this._api.get(`utxo/ct/${handle}/`, { params })
+      resp = await this._api.get(`utxo/ct/${handle}/${categoryPath}`, { params })
     }
 
     let cumulativeValue = 0n
@@ -518,9 +534,17 @@ export default class BCH {
       }
       
       if (!cashtokensUtxos) {
+        // NFTs are filtered client-side by capability/commitment and may
+        // reference a specific outpoint, so keep their full category fetch.
+        const isNft = token.commitment !== undefined || token.capability !== undefined
+        const tokenSelectionOptions = utxoSelection && !isNft ? {
+          maxInputs: utxoSelection.maxInputs,
+          order: utxoSelection.order,
+        } : undefined
         cashtokensUtxos = await this.getCashtokensUtxos(
           handle,
           { ...token, amount: BigInt(totalTokenSendAmount) },
+          tokenSelectionOptions,
         )
       }
 
