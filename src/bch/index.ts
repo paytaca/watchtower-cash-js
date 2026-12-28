@@ -49,9 +49,19 @@ export interface GetBchUtxosResponse {
   utxos: BchUtxo[];
 }
 
+export type BchUtxoOrder = 'asc' | 'desc'
+
 export interface GetBchUtxosOptions {
   confirmed?: boolean,
   filterByMinValue?: boolean, // if true, filter out UTXOs that are below the given value
+  maxInputs?: number, // cap the number of UTXOs selected
+  order?: BchUtxoOrder, // order UTXOs by value before selecting
+}
+
+export interface BchUtxoSelection {
+  amount?: number, // target amount in satoshis
+  maxInputs?: number,
+  order?: BchUtxoOrder,
 }
 
 export interface GetCashtokensUtxosResponse {
@@ -61,7 +71,10 @@ export interface GetCashtokensUtxosResponse {
   utxos: CashtokenUtxo[]
 }
 
-export interface GetCashtokensUtxosOptions extends GetBchUtxosOptions {}
+export interface GetCashtokensUtxosOptions {
+  confirmed?: boolean,
+  filterByMinValue?: boolean,
+}
 
 // some fields are optional, we can reflect that later
 export interface WatchTowerUtxoResponse {
@@ -123,6 +136,7 @@ export interface SendRequest {
   token?: Token;
   minimizeInputs?: boolean; // default: true
   priceId?: number;
+  utxoSelection?: BchUtxoSelection;
 }
 
 export interface SendResponse {
@@ -177,8 +191,19 @@ export default class BCH {
 
   async getBchUtxos(handle: string, value: number, opts?: GetBchUtxosOptions): Promise<GetBchUtxosResponse> {
     let resp: AxiosResponse<WatchTowerUtxoResponse>;
-    const params = {
+    const params: Record<string, any> = {
       confirmed: opts?.confirmed,
+    }
+
+    // Opt-in server-side selection. Omitting maxInputs/order keeps the old
+    // request shape (and old backend behavior) for existing callers.
+    const serverSelection = !opts?.filterByMinValue && (
+      opts?.maxInputs !== undefined || opts?.order !== undefined
+    )
+    if (serverSelection) {
+      if (value > 0) params.amount = Math.round(value)
+      if (opts?.maxInputs !== undefined) params.max_inputs = opts.maxInputs
+      if (opts?.order !== undefined) params.order = opts.order
     }
 
     if (handle.indexOf('wallet:') > -1) {
@@ -418,7 +443,7 @@ export default class BCH {
     }
   }
 
-  async send({ sender, recipients, feeFunder, changeAddress, utxos, broadcast, data, token, minimizeInputs = true, priceId = null }: SendRequest): Promise<SendResponse> {
+  async send({ sender, recipients, feeFunder, changeAddress, utxos, broadcast, data, token, minimizeInputs = true, priceId = null, utxoSelection }: SendRequest): Promise<SendResponse> {
     if (feeFunder && ((feeFunder.wif && feeFunder.wif === sender.wif) || (feeFunder.mnemonic && feeFunder.mnemonic === sender.mnemonic))) {
       return {
         success: false,
@@ -579,7 +604,14 @@ export default class BCH {
     }
     
     if (!bchUtxos) {
-      bchUtxos = await this.getBchUtxos(handle, Number(totalSendAmountSats))
+      const selectionOptions = utxoSelection ? {
+        maxInputs: utxoSelection.maxInputs,
+        order: utxoSelection.order,
+      } : undefined
+      const selectionAmount = utxoSelection?.amount !== undefined
+        ? Math.max(Number(totalSendAmountSats), utxoSelection.amount)
+        : Number(totalSendAmountSats)
+      bchUtxos = await this.getBchUtxos(handle, selectionAmount, selectionOptions)
     }
 
     if (feeFunder === undefined) {

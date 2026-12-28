@@ -54,6 +54,10 @@ watchtower.subscribe(data).then(result => {
 ```
 
 ### Send BCH
+
+Pass `utxoSelection` to let the backend return only the UTXOs needed for
+`amount` (in satoshis), ordered by value and capped by `maxInputs`:
+
 ```javascript
 import Watchtower from 'watchtower-cash-js'
 const watchtower = new Watchtower()
@@ -76,7 +80,12 @@ const data = {
   changeAddress: 'bitcoincash:qzrhqu0jqslzt9kppw8gtwlkhqwnfrn2dc63yv2saj',
   data: 'Hello world!',
   broadcast: true,
-  minimizeInputs: true
+  minimizeInputs: true,
+  utxoSelection: {
+    amount: 50000000, // target send amount in satoshis
+    maxInputs: 400,
+    order: 'desc'
+  }
 }
 
 watchtower.BCH.send(data).then(result => {
@@ -190,6 +199,11 @@ watchtower.BCH.getBchUtxos(address, value).then(result => {
 
 // With options
 watchtower.BCH.getBchUtxos(address, value, { confirmed: true, filterByMinValue: true }).then(result => {
+  console.log(result)
+})
+
+// Server-side selection: cap inputs and order by value
+watchtower.BCH.getBchUtxos(address, 10000, { maxInputs: 400, order: 'desc' }).then(result => {
   console.log(result)
 })
 
@@ -346,7 +360,7 @@ watchtower.subscribe(subscribeData).then(result => {
 | Method | Description |
 |--------|-------------|
 | `BCH.send(data)` | Send BCH or CashTokens |
-| `BCH.getBchUtxos(handle, value, opts?)` | Fetch BCH UTXOs for an address or `wallet:<hash>` |
+| `BCH.getBchUtxos(handle, value, opts?)` | Fetch BCH UTXOs for an address or `wallet:<hash>`. `opts.maxInputs`/`opts.order` enable server-side selection using `value` as the target in satoshis. |
 | `BCH.getCashtokensUtxos(handle, token, opts?)` | Fetch CashToken UTXOs |
 | `BCH.broadcastTransaction(txHex, priceId?)` | Broadcast a raw transaction |
 | `BCH.sanitizeUtxos({ utxos, value, isCashtoken, minimizeInputs, token })` | Filter and format raw UTXO arrays |

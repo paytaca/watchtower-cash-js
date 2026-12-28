@@ -1,3 +1,4 @@
+import { jest } from "@jest/globals";
 import { decodeTransaction as _decodeTransaction, binToHex, hexToBin, lockingBytecodeToCashAddress } from "@bitauth/libauth";
 import BCH, { SendRequest } from "../bch";
 import { setupAxiosMock } from "../test/axios";
@@ -286,6 +287,63 @@ describe('plain bch', () => {
     const transaction = decodeTransaction(result.transaction!);
     expect(transaction.inputs.length).toBe(3);
     expect(transaction.outputs.length).toBe(1);
+  })
+
+  test('getBchUtxos keeps the old request when selection options are omitted', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const getSpy = jest.spyOn(bch._api, 'get').mockResolvedValue({ data: utxosResponse } as any);
+
+    await bch.getBchUtxos(`wallet:${walletHash}`, 12000);
+
+    expect(getSpy).toHaveBeenCalledWith(`utxo/wallet/${walletHash}/`, {
+      params: { confirmed: undefined }
+    });
+  })
+
+  test('getBchUtxos sends amount, max_inputs, and order when selection is enabled', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const getSpy = jest.spyOn(bch._api, 'get').mockResolvedValue({ data: utxosResponse } as any);
+
+    await bch.getBchUtxos(`wallet:${walletHash}`, 12000, { maxInputs: 10, order: 'desc' });
+
+    expect(getSpy).toHaveBeenCalledWith(`utxo/wallet/${walletHash}/`, {
+      params: { confirmed: undefined, amount: 12000, max_inputs: 10, order: 'desc' }
+    });
+  })
+
+  test('getBchUtxos does not enable server selection in filterByMinValue mode', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const getSpy = jest.spyOn(bch._api, 'get').mockResolvedValue({ data: utxosResponse } as any);
+
+    await bch.getBchUtxos(`wallet:${walletHash}`, 12000, {
+      filterByMinValue: true, maxInputs: 10, order: 'desc'
+    });
+
+    expect(getSpy).toHaveBeenCalledWith(`utxo/wallet/${walletHash}/`, {
+      params: { confirmed: undefined }
+    });
+  })
+
+  test('send forwards utxoSelection to the BCH UTXO endpoint', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const getSpy = jest.spyOn(bch._api, 'get').mockResolvedValue({ data: utxosResponse } as any);
+
+    const result = await bch.send({
+      ...sendRequest,
+      recipients: [{ address: "bchtest:qzy2xp7p0sxpkspgpmgud5y060uw8d5w6y94n2hxxv", amount: 0.00012 }],
+      utxoSelection: { amount: 12000, maxInputs: 10, order: 'desc' }
+    });
+
+    expect(result.success).toBe(true);
+    expect(getSpy).toHaveBeenCalledWith(`utxo/wallet/${walletHash}/`, {
+      params: { confirmed: undefined, amount: 12000, max_inputs: 10, order: 'desc' }
+    });
+    const transaction = decodeTransaction(result.transaction!);
+    expect(transaction.inputs.length).toBe(1);
   })
 
   test('test wif sender', async () => {
