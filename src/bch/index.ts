@@ -49,9 +49,19 @@ export interface GetBchUtxosResponse {
   utxos: BchUtxo[];
 }
 
+export type BchUtxoOrder = 'asc' | 'desc'
+
 export interface GetBchUtxosOptions {
   confirmed?: boolean,
   filterByMinValue?: boolean, // if true, filter out UTXOs that are below the given value
+  maxInputs?: number, // positive integer cap on the number of UTXOs selected
+  order?: BchUtxoOrder, // order UTXOs by value before selecting
+}
+
+export interface BchUtxoSelection {
+  amount?: number, // target BCH amount in satoshis; send requests max(recipient total, amount)
+  maxInputs?: number, // positive integer cap on selected UTXOs
+  order?: BchUtxoOrder,
 }
 
 export interface GetCashtokensUtxosResponse {
@@ -61,7 +71,12 @@ export interface GetCashtokensUtxosResponse {
   utxos: CashtokenUtxo[]
 }
 
-export interface GetCashtokensUtxosOptions extends GetBchUtxosOptions {}
+export interface GetCashtokensUtxosOptions {
+  confirmed?: boolean,
+  filterByMinValue?: boolean,
+  maxInputs?: number, // positive integer cap on the number of UTXOs returned
+  order?: BchUtxoOrder, // order UTXOs by token amount before selecting
+}
 
 // some fields are optional, we can reflect that later
 export interface WatchTowerUtxoResponse {
@@ -123,6 +138,7 @@ export interface SendRequest {
   token?: Token;
   minimizeInputs?: boolean; // default: true
   priceId?: number;
+  utxoSelection?: BchUtxoSelection;
 }
 
 export interface SendResponse {
@@ -131,6 +147,12 @@ export interface SendResponse {
   fee?: bigint;
   lackingSats?: bigint;
   error?: string;
+}
+
+const validateMaxInputs = (maxInputs?: number) => {
+  if (maxInputs !== undefined && (!Number.isInteger(maxInputs) || maxInputs < 1)) {
+    throw new Error('maxInputs must be a positive integer')
+  }
 }
 
 const cashAddressToLockingBytecode = (address: string) => {
@@ -175,10 +197,25 @@ export default class BCH {
     }
   }
 
+  // `value` is the target in satoshis for server-side selection (0 omits
+  // `amount`) and the target used by the client-side filterByMinValue/
+  // truncation loop when server selection is off.
   async getBchUtxos(handle: string, value: number, opts?: GetBchUtxosOptions): Promise<GetBchUtxosResponse> {
     let resp: AxiosResponse<WatchTowerUtxoResponse>;
-    const params = {
+    const params: Record<string, string | number | boolean | undefined> = {
       confirmed: opts?.confirmed,
+    }
+
+    // Opt-in server-side selection. Omitting maxInputs/order keeps the old
+    // request shape (and old backend behavior) for existing callers.
+    const serverSelection = !opts?.filterByMinValue && (
+      opts?.maxInputs !== undefined || opts?.order !== undefined
+    )
+    if (serverSelection) {
+      validateMaxInputs(opts?.maxInputs)
+      if (value > 0) params.amount = Math.round(value)
+      if (opts?.maxInputs !== undefined) params.max_inputs = opts.maxInputs
+      if (opts?.order !== undefined) params.order = opts.order
     }
 
     if (handle.indexOf('wallet:') > -1) {
@@ -206,7 +243,10 @@ export default class BCH {
       cumulativeValue = cumulativeValue + BigInt(utxos[i].value)
       filteredUtxos.push(utxos[i])
 
-      if (!opts?.filterByMinValue && value > 0) {
+      // When the backend selected the UTXOs, keep its list as-is; re-running
+      // the fee-aware break here would discard server-selected inputs (for
+      // example small UTXOs ordered asc).
+      if (!serverSelection && !opts?.filterByMinValue && value > 0) {
         inputBytes += 180  // average byte size of a single input
         const valuePlusFee = value + inputBytes
         if (cumulativeValue >= valuePlusFee) {
@@ -231,17 +271,34 @@ export default class BCH {
 
   async getCashtokensUtxos(handle: string, token: Token, opts?: GetCashtokensUtxosOptions): Promise<GetCashtokensUtxosResponse> {
     let resp: AxiosResponse<WatchTowerUtxoResponse>
-    const params = {
+    const params: Record<string, string | number | boolean | undefined> = {
       is_cashtoken: true,
       confirmed: opts?.confirmed,
     }
 
+    // Opt-in server-side selection scopes the query to this token category
+    // and applies the target token amount, cap, and ordering in the backend.
+    // Omitting maxInputs/order keeps the old request shape for existing callers.
+    const serverSelection = !opts?.filterByMinValue && (
+      opts?.maxInputs !== undefined || opts?.order !== undefined
+    )
+    if (serverSelection) {
+      validateMaxInputs(opts?.maxInputs)
+      // NFTs carry a capability ('none' is immutable, plus 'mutable' and
+      // 'minting') and/or a commitment; fungible tokens carry neither.
+      const isNft = token.commitment !== undefined || token.capability !== undefined
+      if (isNft) params.is_cashtoken_nft = true
+      const tokenAmount = token.amount !== undefined ? BigInt(token.amount) : undefined
+      if (tokenAmount !== undefined && tokenAmount > 0n) params.amount = tokenAmount.toString()
+      if (opts?.maxInputs !== undefined) params.max_inputs = opts.maxInputs
+      if (opts?.order !== undefined) params.order = opts.order
+    }
+
+    const categoryPath = serverSelection ? `${token.tokenId}/` : ''
     if (handle.indexOf('wallet:') > -1) {
-      // resp = await this._api.get(`utxo/wallet/${handle.split('wallet:')[1]}/${token.tokenId}/?is_cashtoken_nft=true&is_cashtoken=true&baton=${baton}`)
-      resp = await this._api.get(`utxo/wallet/${handle.split('wallet:')[1]}/`, { params })
+      resp = await this._api.get(`utxo/wallet/${handle.split('wallet:')[1]}/${categoryPath}`, { params })
     } else {
-      // resp = await this._api.get(`utxo/ct/${handle}/${token.tokenId}/?is_cashtoken_nft=true&is_cashtoken=true&baton=${baton}`)
-      resp = await this._api.get(`utxo/ct/${handle}/`, { params })
+      resp = await this._api.get(`utxo/ct/${handle}/${categoryPath}`, { params })
     }
 
     let cumulativeValue = 0n
@@ -270,7 +327,8 @@ export default class BCH {
 
       filteredUtxos.push(utxos[i])
       cumulativeTokenAmount = cumulativeTokenAmount + BigInt(utxos[i].amount)
-      if (!opts?.filterByMinValue && requiredFtAmount > 0n) {
+      // Server-selected responses are already ordered, capped, and minimal.
+      if (!serverSelection && !opts?.filterByMinValue && requiredFtAmount > 0n) {
         if (cumulativeTokenAmount > requiredFtAmount) {
           break
         }
@@ -418,7 +476,7 @@ export default class BCH {
     }
   }
 
-  async send({ sender, recipients, feeFunder, changeAddress, utxos, broadcast, data, token, minimizeInputs = true, priceId = null }: SendRequest): Promise<SendResponse> {
+  async send({ sender, recipients, feeFunder, changeAddress, utxos, broadcast, data, token, minimizeInputs = true, priceId = null, utxoSelection }: SendRequest): Promise<SendResponse> {
     if (feeFunder && ((feeFunder.wif && feeFunder.wif === sender.wif) || (feeFunder.mnemonic && feeFunder.mnemonic === sender.mnemonic))) {
       return {
         success: false,
@@ -493,9 +551,18 @@ export default class BCH {
       }
       
       if (!cashtokensUtxos) {
+        // NFTs are filtered client-side by capability/commitment and may
+        // reference a specific outpoint, so keep their full category fetch.
+        // (capability 'none' is an immutable NFT, not an FT marker).
+        const isNft = token.commitment !== undefined || token.capability !== undefined
+        const tokenSelectionOptions = utxoSelection && !isNft ? {
+          maxInputs: utxoSelection.maxInputs,
+          order: utxoSelection.order,
+        } : undefined
         cashtokensUtxos = await this.getCashtokensUtxos(
           handle,
           { ...token, amount: BigInt(totalTokenSendAmount) },
+          tokenSelectionOptions,
         )
       }
 
@@ -579,7 +646,16 @@ export default class BCH {
     }
     
     if (!bchUtxos) {
-      bchUtxos = await this.getBchUtxos(handle, Number(totalSendAmountSats))
+      const selectionOptions = utxoSelection ? {
+        maxInputs: utxoSelection.maxInputs,
+        order: utxoSelection.order,
+      } : undefined
+      // `utxoSelection.amount` is a floor for the backend target: never ask
+      // for less than the recipients need.
+      const selectionAmount = utxoSelection?.amount !== undefined
+        ? Math.max(Number(totalSendAmountSats), utxoSelection.amount)
+        : Number(totalSendAmountSats)
+      bchUtxos = await this.getBchUtxos(handle, selectionAmount, selectionOptions)
     }
 
     if (feeFunder === undefined) {

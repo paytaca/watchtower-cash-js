@@ -1,3 +1,5 @@
+import { jest } from "@jest/globals";
+import type { AxiosResponse } from "axios";
 import { decodeTransaction as _decodeTransaction, binToHex, hexToBin, lockingBytecodeToCashAddress } from "@bitauth/libauth";
 import BCH, { SendRequest } from "../bch";
 import { setupAxiosMock } from "../test/axios";
@@ -286,6 +288,125 @@ describe('plain bch', () => {
     const transaction = decodeTransaction(result.transaction!);
     expect(transaction.inputs.length).toBe(3);
     expect(transaction.outputs.length).toBe(1);
+  })
+
+  test('getBchUtxos keeps the old request when selection options are omitted', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const getSpy = jest.spyOn(bch._api, 'get').mockResolvedValue({ data: utxosResponse } as any);
+
+    await bch.getBchUtxos(`wallet:${walletHash}`, 12000);
+
+    expect(getSpy).toHaveBeenCalledWith(`utxo/wallet/${walletHash}/`, {
+      params: { confirmed: undefined }
+    });
+  })
+
+  test('getBchUtxos sends amount, max_inputs, and order when selection is enabled', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const getSpy = jest.spyOn(bch._api, 'get').mockResolvedValue({ data: utxosResponse } as any);
+
+    await bch.getBchUtxos(`wallet:${walletHash}`, 12000, { maxInputs: 10, order: 'desc' });
+
+    expect(getSpy).toHaveBeenCalledWith(`utxo/wallet/${walletHash}/`, {
+      params: { confirmed: undefined, amount: 12000, max_inputs: 10, order: 'desc' }
+    });
+  })
+
+  test('getBchUtxos does not enable server selection in filterByMinValue mode', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const getSpy = jest.spyOn(bch._api, 'get').mockResolvedValue({ data: utxosResponse } as any);
+
+    await bch.getBchUtxos(`wallet:${walletHash}`, 12000, {
+      filterByMinValue: true, maxInputs: 10, order: 'desc'
+    });
+
+    expect(getSpy).toHaveBeenCalledWith(`utxo/wallet/${walletHash}/`, {
+      params: { confirmed: undefined }
+    });
+  })
+
+  test('send forwards utxoSelection to the BCH UTXO endpoint', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const getSpy = jest.spyOn(bch._api, 'get').mockResolvedValue({
+      data: { valid: true, wallet: walletHash, utxos: [utxosResponse.utxos[0]] }
+    } as unknown as AxiosResponse);
+
+    const result = await bch.send({
+      ...sendRequest,
+      recipients: [{ address: "bchtest:qzy2xp7p0sxpkspgpmgud5y060uw8d5w6y94n2hxxv", amount: 0.00012 }],
+      utxoSelection: { amount: 12000, maxInputs: 10, order: 'desc' }
+    });
+
+    expect(result.success).toBe(true);
+    expect(getSpy).toHaveBeenCalledWith(`utxo/wallet/${walletHash}/`, {
+      params: { confirmed: undefined, amount: 12000, max_inputs: 10, order: 'desc' }
+    });
+    const transaction = decodeTransaction(result.transaction!);
+    expect(transaction.inputs.length).toBe(1);
+  })
+
+  test('getBchUtxos omits amount when value is 0 with selection options', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const getSpy = jest.spyOn(bch._api, 'get').mockResolvedValue(
+      { data: utxosResponse } as unknown as AxiosResponse,
+    );
+
+    await bch.getBchUtxos(`wallet:${walletHash}`, 0, { maxInputs: 2, order: 'asc' });
+
+    expect(getSpy).toHaveBeenCalledWith(`utxo/wallet/${walletHash}/`, {
+      params: { confirmed: undefined, max_inputs: 2, order: 'asc' }
+    });
+  })
+
+  test('getBchUtxos keeps the full server-selected list without re-truncating', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    jest.spyOn(bch._api, 'get').mockResolvedValue(
+      { data: utxosResponse } as unknown as AxiosResponse,
+    );
+
+    // The first UTXO alone exceeds 12000, so the old client-side break would
+    // have discarded the server-selected inputs ordered asc.
+    const result = await bch.getBchUtxos(`wallet:${walletHash}`, 12000, { maxInputs: 3, order: 'asc' });
+
+    expect(result.utxos.length).toBe(3);
+    expect(result.cumulativeValue).toBe(9967874n + 10000n + 17350n);
+  })
+
+  test('getBchUtxos rejects non-positive maxInputs before requesting', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const getSpy = jest.spyOn(bch._api, 'get');
+
+    await expect(
+      bch.getBchUtxos(`wallet:${walletHash}`, 12000, { maxInputs: 0 })
+    ).rejects.toThrow('maxInputs must be a positive integer');
+    expect(getSpy).not.toHaveBeenCalled();
+  })
+
+  test('send forwards asc order and derives the target from recipients when amount is omitted', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    setupAxiosMock(
+      `utxo/wallet/${walletHash}/?amount=12000&max_inputs=2&order=asc`,
+      { valid: true, wallet: walletHash, utxos: [utxosResponse.utxos[1], utxosResponse.utxos[2]] },
+      bch._api,
+    );
+
+    const result = await bch.send({
+      ...sendRequest,
+      recipients: [{ address: "bchtest:qzy2xp7p0sxpkspgpmgud5y060uw8d5w6y94n2hxxv", amount: 0.00012 }],
+      utxoSelection: { maxInputs: 2, order: 'asc' }
+    });
+
+    expect(result.success).toBe(true);
+    const transaction = decodeTransaction(result.transaction!);
+    expect(transaction.inputs.length).toBe(2);
   })
 
   test('test wif sender', async () => {
@@ -594,6 +715,166 @@ describe('tokens', () => {
     }]});
     expect(result.success).toBe(false);
     expect(result.error).toContain("can not send 0 fungible tokens");
+  })
+
+  test('getCashtokensUtxos sends server-side selection params for FT', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const tokenId = tokenSendRequest.token.tokenId;
+    const getSpy = jest.spyOn(bch._api, 'get').mockResolvedValue(
+      { data: tokensResponse } as unknown as AxiosResponse,
+    );
+
+    await bch.getCashtokensUtxos(
+      `wallet:${walletHash}`,
+      { tokenId, amount: 5n },
+      { maxInputs: 2, order: 'desc' },
+    );
+
+    expect(getSpy).toHaveBeenCalledWith(`utxo/wallet/${walletHash}/${tokenId}/`, {
+      params: {
+        is_cashtoken: true,
+        confirmed: undefined,
+        amount: '5',
+        max_inputs: 2,
+        order: 'desc',
+      },
+    });
+  })
+
+  test('getCashtokensUtxos identifies NFT selection requests', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const tokenId = tokenNFTSendRequest.token.tokenId;
+    const getSpy = jest.spyOn(bch._api, 'get').mockResolvedValue(
+      { data: tokensResponse } as unknown as AxiosResponse,
+    );
+
+    await bch.getCashtokensUtxos(
+      `wallet:${walletHash}`,
+      { tokenId, capability: 'minting', commitment: '' },
+      { maxInputs: 2, order: 'desc' },
+    );
+
+    expect(getSpy).toHaveBeenCalledWith(`utxo/wallet/${walletHash}/${tokenId}/`, {
+      params: {
+        is_cashtoken: true,
+        confirmed: undefined,
+        is_cashtoken_nft: true,
+        max_inputs: 2,
+        order: 'desc',
+      },
+    });
+  })
+
+  test('send forwards utxoSelection to CashToken and BCH fee UTXO queries', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const tokenId = tokenSendRequest.token.tokenId;
+    const ftUtxo = tokensResponse.utxos.find((utxo) => utxo.tokenid === tokenId)!;
+
+    setupAxiosMock(
+      `utxo/wallet/${walletHash}/${tokenId}/?is_cashtoken=true&amount=5&max_inputs=2&order=desc`,
+      { valid: true, wallet: walletHash, utxos: [{ ...ftUtxo, amount: 5 }] },
+      bch._api,
+    );
+    setupAxiosMock(
+      `utxo/wallet/${walletHash}/?amount=1000&max_inputs=2&order=desc`,
+      { valid: true, wallet: walletHash, utxos: [utxosResponse.utxos[0]] },
+      bch._api,
+    );
+
+    const result = await bch.send({
+      ...tokenSendRequest,
+      recipients: [{
+        address: 'bchtest:qzy2xp7p0sxpkspgpmgud5y060uw8d5w6y94n2hxxv',
+        tokenAmount: 5n,
+      }],
+      token: { tokenId },
+      utxoSelection: { maxInputs: 2, order: 'desc' },
+    });
+
+    expect(result).toMatchObject({ success: true });
+    const transaction = decodeTransaction(result.transaction!);
+    expect(transaction.inputs.length).toBe(2);
+  })
+
+  test('getCashtokensUtxos rejects non-positive maxInputs before requesting', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const getSpy = jest.spyOn(bch._api, 'get');
+
+    await expect(
+      bch.getCashtokensUtxos(
+        `wallet:${walletHash}`,
+        { tokenId: tokenSendRequest.token.tokenId, amount: 5n },
+        { maxInputs: 0 },
+      )
+    ).rejects.toThrow('maxInputs must be a positive integer');
+    expect(getSpy).not.toHaveBeenCalled();
+  })
+
+  test('send fails when selected FT UTXOs do not cover the send amount', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const tokenId = tokenSendRequest.token.tokenId;
+    const ftUtxo = tokensResponse.utxos.find((utxo) => utxo.tokenid === tokenId)!;
+
+    setupAxiosMock(
+      `utxo/wallet/${walletHash}/${tokenId}/?is_cashtoken=true&amount=5&max_inputs=2&order=desc`,
+      { valid: true, wallet: walletHash, utxos: [{ ...ftUtxo, amount: 3 }] },
+      bch._api,
+    );
+
+    const result = await bch.send({
+      ...tokenSendRequest,
+      recipients: [{
+        address: 'bchtest:qzy2xp7p0sxpkspgpmgud5y060uw8d5w6y94n2hxxv',
+        tokenAmount: 5n,
+      }],
+      token: { tokenId },
+      utxoSelection: { maxInputs: 2, order: 'desc' },
+    });
+
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining('not enough fungible token amount available to send'),
+    });
+  })
+
+  test('send skips CashToken selection for a specific NFT outpoint', async () => {
+    const bch = new BCH("https://chipnet.watchtower.cash/api/", true);
+    const walletHash = "f77bb0c8b2063ba5cd61e8186c51705bab955983e994603dd8a73b2869450e32";
+    const tokenId = tokenNFTSendRequest.token.tokenId;
+    const nftUtxo = tokensResponse.utxos.find((utxo) =>
+      utxo.tokenid === tokenId && utxo.capability === 'minting' && utxo.commitment === ''
+    )!;
+
+    setupAxiosMock(`utxo/wallet/${walletHash}/?is_cashtoken=true`, tokensResponse, bch._api);
+    setupAxiosMock(
+      `utxo/wallet/${walletHash}/?amount=1000&max_inputs=2&order=desc`,
+      { valid: true, wallet: walletHash, utxos: [utxosResponse.utxos[0]] },
+      bch._api,
+    );
+
+    const result = await bch.send({
+      ...tokenNFTSendRequest,
+      recipients: [{
+        address: 'bchtest:qzy2xp7p0sxpkspgpmgud5y060uw8d5w6y94n2hxxv',
+      }],
+      token: {
+        tokenId,
+        capability: 'minting',
+        commitment: '',
+        txid: nftUtxo.txid,
+        vout: nftUtxo.vout,
+      },
+      utxoSelection: { maxInputs: 2, order: 'desc' },
+    });
+
+    expect(result.success).toBe(true);
+    const transaction = decodeTransaction(result.transaction!);
+    expect(transaction.inputs.length).toBe(2);
   })
 });
 

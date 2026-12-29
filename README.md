@@ -54,6 +54,23 @@ watchtower.subscribe(data).then(result => {
 ```
 
 ### Send BCH
+
+Pass `utxoSelection` to let the backend return only the UTXOs needed for
+`amount` (in satoshis), ordered by value and capped by `maxInputs`.
+`amount` is a floor for the request target: `send` requests
+`max(total recipient amount, utxoSelection.amount)`, so it never asks the
+backend for less than the recipients need. When `amount` is omitted, the
+recipients' total is used.
+For fungible CashToken sends, `maxInputs`/`order` apply to the token UTXOs and
+the BCH fee inputs, and the token target is derived from the recipients; omit
+`amount`. NFT sends keep the existing full category fetch so client-side
+capability/commitment and outpoint filtering stay exact.
+
+Server-side selection requires backend support from
+[paytaca/watchtower-cash#547](https://github.com/paytaca/watchtower-cash/pull/547).
+Older backends ignore `amount`/`max_inputs`/`order` on the BCH endpoint (returning
+the full list) and fail on the token-category paths.
+
 ```javascript
 import Watchtower from 'watchtower-cash-js'
 const watchtower = new Watchtower()
@@ -76,7 +93,12 @@ const data = {
   changeAddress: 'bitcoincash:qzrhqu0jqslzt9kppw8gtwlkhqwnfrn2dc63yv2saj',
   data: 'Hello world!',
   broadcast: true,
-  minimizeInputs: true
+  minimizeInputs: true,
+  utxoSelection: {
+    amount: 50000000, // floor for the backend target in satoshis (max of recipient total and this)
+    maxInputs: 400,
+    order: 'desc'
+  }
 }
 
 watchtower.BCH.send(data).then(result => {
@@ -134,7 +156,11 @@ const data = {
     }
   ],
   changeAddress: 'bitcoincash:zrgzfwc8lx2p8pw7hhghxhshenxa49u0vsfaxlv92w',
-  broadcast: true
+  broadcast: true,
+  utxoSelection: {
+    maxInputs: 400,
+    order: 'desc'
+  }
 }
 
 watchtower.BCH.send(data).then(result => {
@@ -193,6 +219,16 @@ watchtower.BCH.getBchUtxos(address, value, { confirmed: true, filterByMinValue: 
   console.log(result)
 })
 
+// Server-side selection: cap inputs and order by value
+watchtower.BCH.getBchUtxos(address, 10000, { maxInputs: 400, order: 'desc' }).then(result => {
+  console.log(result)
+})
+
+// Cap/order without a target amount (pass 0 to omit `amount`)
+watchtower.BCH.getBchUtxos(address, 0, { maxInputs: 400, order: 'desc' }).then(result => {
+  console.log(result)
+})
+
 // Using wallet hash
 watchtower.BCH.getBchUtxos('wallet:54c7a22cd608b41a4dae441e98d12337b7666f2c0cb6da95e4df3ce7affa467a', value).then(result => {
   console.log(result)
@@ -219,6 +255,11 @@ watchtower.BCH.getCashtokensUtxos(address, token).then(result => {
 
 // With options
 watchtower.BCH.getCashtokensUtxos(address, token, { confirmed: true, filterByMinValue: true }).then(result => {
+  console.log(result)
+})
+
+// Server-side selection: return enough UTXOs for token.amount, ordered by amount
+watchtower.BCH.getCashtokensUtxos(address, token, { maxInputs: 400, order: 'desc' }).then(result => {
   console.log(result)
 })
 ```
@@ -346,8 +387,8 @@ watchtower.subscribe(subscribeData).then(result => {
 | Method | Description |
 |--------|-------------|
 | `BCH.send(data)` | Send BCH or CashTokens |
-| `BCH.getBchUtxos(handle, value, opts?)` | Fetch BCH UTXOs for an address or `wallet:<hash>` |
-| `BCH.getCashtokensUtxos(handle, token, opts?)` | Fetch CashToken UTXOs |
+| `BCH.getBchUtxos(handle, value, opts?)` | Fetch BCH UTXOs for an address or `wallet:<hash>`. `opts.maxInputs`/`opts.order` enable server-side selection using `value` as the target in satoshis (pass `0` to omit `amount`); `opts.maxInputs` must be a positive integer. |
+| `BCH.getCashtokensUtxos(handle, token, opts?)` | Fetch CashToken UTXOs. `opts.maxInputs`/`opts.order` enable server-side ordering and selection by token amount (`token.amount`); omit to keep the full-list response. `opts.maxInputs` must be a positive integer. |
 | `BCH.broadcastTransaction(txHex, priceId?)` | Broadcast a raw transaction |
 | `BCH.sanitizeUtxos({ utxos, value, isCashtoken, minimizeInputs, token })` | Filter and format raw UTXO arrays |
 | `BCH.getDustLimit(tokenOutput?)` | Returns dust limit (1000 for token outputs, 546 otherwise) |
