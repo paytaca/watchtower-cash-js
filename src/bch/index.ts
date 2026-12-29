@@ -54,13 +54,13 @@ export type BchUtxoOrder = 'asc' | 'desc'
 export interface GetBchUtxosOptions {
   confirmed?: boolean,
   filterByMinValue?: boolean, // if true, filter out UTXOs that are below the given value
-  maxInputs?: number, // cap the number of UTXOs selected
+  maxInputs?: number, // positive integer cap on the number of UTXOs selected
   order?: BchUtxoOrder, // order UTXOs by value before selecting
 }
 
 export interface BchUtxoSelection {
-  amount?: number, // target BCH amount in satoshis; CashToken target is derived from recipients
-  maxInputs?: number,
+  amount?: number, // target BCH amount in satoshis; send requests max(recipient total, amount)
+  maxInputs?: number, // positive integer cap on selected UTXOs
   order?: BchUtxoOrder,
 }
 
@@ -74,7 +74,7 @@ export interface GetCashtokensUtxosResponse {
 export interface GetCashtokensUtxosOptions {
   confirmed?: boolean,
   filterByMinValue?: boolean,
-  maxInputs?: number, // cap the number of UTXOs returned
+  maxInputs?: number, // positive integer cap on the number of UTXOs returned
   order?: BchUtxoOrder, // order UTXOs by token amount before selecting
 }
 
@@ -149,6 +149,12 @@ export interface SendResponse {
   error?: string;
 }
 
+const validateMaxInputs = (maxInputs?: number) => {
+  if (maxInputs !== undefined && (!Number.isInteger(maxInputs) || maxInputs < 1)) {
+    throw new Error('maxInputs must be a positive integer')
+  }
+}
+
 const cashAddressToLockingBytecode = (address: string) => {
   const result = _cashAddressToLockingBytecode(address);
   if (typeof result === "string") {
@@ -191,9 +197,12 @@ export default class BCH {
     }
   }
 
+  // `value` is the target in satoshis for server-side selection (0 omits
+  // `amount`) and the target used by the client-side filterByMinValue/
+  // truncation loop when server selection is off.
   async getBchUtxos(handle: string, value: number, opts?: GetBchUtxosOptions): Promise<GetBchUtxosResponse> {
     let resp: AxiosResponse<WatchTowerUtxoResponse>;
-    const params: Record<string, any> = {
+    const params: Record<string, string | number | boolean | undefined> = {
       confirmed: opts?.confirmed,
     }
 
@@ -203,6 +212,7 @@ export default class BCH {
       opts?.maxInputs !== undefined || opts?.order !== undefined
     )
     if (serverSelection) {
+      validateMaxInputs(opts?.maxInputs)
       if (value > 0) params.amount = Math.round(value)
       if (opts?.maxInputs !== undefined) params.max_inputs = opts.maxInputs
       if (opts?.order !== undefined) params.order = opts.order
@@ -233,7 +243,10 @@ export default class BCH {
       cumulativeValue = cumulativeValue + BigInt(utxos[i].value)
       filteredUtxos.push(utxos[i])
 
-      if (!opts?.filterByMinValue && value > 0) {
+      // When the backend selected the UTXOs, keep its list as-is; re-running
+      // the fee-aware break here would discard server-selected inputs (for
+      // example small UTXOs ordered asc).
+      if (!serverSelection && !opts?.filterByMinValue && value > 0) {
         inputBytes += 180  // average byte size of a single input
         const valuePlusFee = value + inputBytes
         if (cumulativeValue >= valuePlusFee) {
@@ -269,8 +282,11 @@ export default class BCH {
     const serverSelection = !opts?.filterByMinValue && (
       opts?.maxInputs !== undefined || opts?.order !== undefined
     )
-    const isNft = token.commitment !== undefined || token.capability !== undefined
     if (serverSelection) {
+      validateMaxInputs(opts?.maxInputs)
+      // NFTs carry a capability ('none' is immutable, plus 'mutable' and
+      // 'minting') and/or a commitment; fungible tokens carry neither.
+      const isNft = token.commitment !== undefined || token.capability !== undefined
       if (isNft) params.is_cashtoken_nft = true
       const tokenAmount = token.amount !== undefined ? BigInt(token.amount) : undefined
       if (tokenAmount !== undefined && tokenAmount > 0n) params.amount = tokenAmount.toString()
@@ -311,7 +327,8 @@ export default class BCH {
 
       filteredUtxos.push(utxos[i])
       cumulativeTokenAmount = cumulativeTokenAmount + BigInt(utxos[i].amount)
-      if (!opts?.filterByMinValue && requiredFtAmount > 0n) {
+      // Server-selected responses are already ordered, capped, and minimal.
+      if (!serverSelection && !opts?.filterByMinValue && requiredFtAmount > 0n) {
         if (cumulativeTokenAmount > requiredFtAmount) {
           break
         }
@@ -536,6 +553,7 @@ export default class BCH {
       if (!cashtokensUtxos) {
         // NFTs are filtered client-side by capability/commitment and may
         // reference a specific outpoint, so keep their full category fetch.
+        // (capability 'none' is an immutable NFT, not an FT marker).
         const isNft = token.commitment !== undefined || token.capability !== undefined
         const tokenSelectionOptions = utxoSelection && !isNft ? {
           maxInputs: utxoSelection.maxInputs,
@@ -632,6 +650,8 @@ export default class BCH {
         maxInputs: utxoSelection.maxInputs,
         order: utxoSelection.order,
       } : undefined
+      // `utxoSelection.amount` is a floor for the backend target: never ask
+      // for less than the recipients need.
       const selectionAmount = utxoSelection?.amount !== undefined
         ? Math.max(Number(totalSendAmountSats), utxoSelection.amount)
         : Number(totalSendAmountSats)

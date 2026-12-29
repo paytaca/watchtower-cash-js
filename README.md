@@ -57,10 +57,19 @@ watchtower.subscribe(data).then(result => {
 
 Pass `utxoSelection` to let the backend return only the UTXOs needed for
 `amount` (in satoshis), ordered by value and capped by `maxInputs`.
+`amount` is a floor for the request target: `send` requests
+`max(total recipient amount, utxoSelection.amount)`, so it never asks the
+backend for less than the recipients need. When `amount` is omitted, the
+recipients' total is used.
 For fungible CashToken sends, `maxInputs`/`order` apply to the token UTXOs and
 the BCH fee inputs, and the token target is derived from the recipients; omit
 `amount`. NFT sends keep the existing full category fetch so client-side
 capability/commitment and outpoint filtering stay exact.
+
+Server-side selection requires backend support from
+[paytaca/watchtower-cash#547](https://github.com/paytaca/watchtower-cash/pull/547).
+Older backends ignore `amount`/`max_inputs`/`order` on the BCH endpoint (returning
+the full list) and fail on the token-category paths.
 
 ```javascript
 import Watchtower from 'watchtower-cash-js'
@@ -86,7 +95,7 @@ const data = {
   broadcast: true,
   minimizeInputs: true,
   utxoSelection: {
-    amount: 50000000, // target send amount in satoshis
+    amount: 50000000, // floor for the backend target in satoshis (max of recipient total and this)
     maxInputs: 400,
     order: 'desc'
   }
@@ -212,6 +221,11 @@ watchtower.BCH.getBchUtxos(address, value, { confirmed: true, filterByMinValue: 
 
 // Server-side selection: cap inputs and order by value
 watchtower.BCH.getBchUtxos(address, 10000, { maxInputs: 400, order: 'desc' }).then(result => {
+  console.log(result)
+})
+
+// Cap/order without a target amount (pass 0 to omit `amount`)
+watchtower.BCH.getBchUtxos(address, 0, { maxInputs: 400, order: 'desc' }).then(result => {
   console.log(result)
 })
 
@@ -373,8 +387,8 @@ watchtower.subscribe(subscribeData).then(result => {
 | Method | Description |
 |--------|-------------|
 | `BCH.send(data)` | Send BCH or CashTokens |
-| `BCH.getBchUtxos(handle, value, opts?)` | Fetch BCH UTXOs for an address or `wallet:<hash>`. `opts.maxInputs`/`opts.order` enable server-side selection using `value` as the target in satoshis. |
-| `BCH.getCashtokensUtxos(handle, token, opts?)` | Fetch CashToken UTXOs. `opts.maxInputs`/`opts.order` enable server-side ordering and selection by token amount (`token.amount`); omit to keep the full-list response. |
+| `BCH.getBchUtxos(handle, value, opts?)` | Fetch BCH UTXOs for an address or `wallet:<hash>`. `opts.maxInputs`/`opts.order` enable server-side selection using `value` as the target in satoshis (pass `0` to omit `amount`); `opts.maxInputs` must be a positive integer. |
+| `BCH.getCashtokensUtxos(handle, token, opts?)` | Fetch CashToken UTXOs. `opts.maxInputs`/`opts.order` enable server-side ordering and selection by token amount (`token.amount`); omit to keep the full-list response. `opts.maxInputs` must be a positive integer. |
 | `BCH.broadcastTransaction(txHex, priceId?)` | Broadcast a raw transaction |
 | `BCH.sanitizeUtxos({ utxos, value, isCashtoken, minimizeInputs, token })` | Filter and format raw UTXO arrays |
 | `BCH.getDustLimit(tokenOutput?)` | Returns dust limit (1000 for token outputs, 546 otherwise) |
