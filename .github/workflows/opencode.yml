@@ -45,5 +45,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          # The action runs `opencode github run`, which only exists in OpenCode v1.
+          # The install script fetches the latest release (v2, which dropped the
+          # `github` subcommand and the action) unless VERSION pins it to v1.
+          VERSION: 1.19.6
         with:
           model: opencode/minimax-m3
